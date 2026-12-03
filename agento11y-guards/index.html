@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>agento11y Guards 入門</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2330;--mute:#5d6778;--line:#d9dee7;--acc:#2f5fd0;--ok:#17754a;--no:#b3261e;--warn:#8a5a00;--code:#eef1f6}
+@media(prefers-color-scheme:dark){:root{--bg:#11141a;--card:#1a1f29;--fg:#e6e9f0;--mute:#9aa4b6;--line:#303747;--acc:#80a6ff;--ok:#5fcb95;--no:#ff8a80;--warn:#f0bd5a;--code:#242b38}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.7 system-ui,-apple-system,"PingFang TC","Noto Sans TC",sans-serif}
+main{max-width:980px;margin:auto;padding:20px 16px 60px}
+h1{font-size:1.7rem;line-height:1.35;margin:.4em 0}h2{font-size:1.25rem;margin:2em 0 .6em}h3{font-size:1rem;margin:.2em 0 .6em}
+code,pre{font-family:ui-monospace,Menlo,monospace;background:var(--code);border-radius:5px;font-size:.86em}
+code{padding:.1em .35em;overflow-wrap:anywhere}pre{padding:12px;overflow-x:auto;line-height:1.5}pre code{padding:0;background:none;overflow-wrap:normal}
+.card,details{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
+details{margin:8px 0}summary{cursor:pointer;font-weight:600}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.sim{display:grid;gap:12px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:720px){.sim{grid-template-columns:minmax(0,1fr)}}
+label{display:block;margin:8px 0}select,input[type=range]{width:100%;max-width:100%}select{padding:7px;font:inherit;font-size:.92rem;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px}
+input[type=checkbox]{width:18px;height:18px;vertical-align:-3px;margin-right:6px}
+fieldset{border:1px solid var(--line);border-radius:8px;margin:10px 0;padding:6px 12px;min-width:0}
+.verdict{font-size:1.5rem;font-weight:700}.allow{color:var(--ok)}.deny{color:var(--no)}.rewrite{color:var(--warn)}
+ol.steps{padding-left:1.3em}ol.steps li{margin:6px 0}
+.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92rem}th,td{border-bottom:1px solid var(--line);text-align:left;padding:7px 8px;vertical-align:top}
+.mute{color:var(--mute);font-size:.9rem}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.flow span{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px}.flow b{border-color:var(--acc);color:var(--acc)}
+a{color:var(--acc)}
+</style>
+</head>
+<body>
+<main>
+<h1>Guards：AI agent 動手之前的檢查哨</h1>
+<p>寫給第一次接觸的人。內容依據 <code>agento11y</code> repo 的文件與程式碼整理，<strong>非 Grafana 官方文件</strong>；其他產品也有叫 “guard” 的功能，行為可能完全不同。</p>
+
+<h2>1. 它的作用是什麼？</h2>
+<p>AI coding agent 會自己下指令、讀寫檔案。<strong>Guard 是在動作真正執行前，先拿規則比對一次</strong>，再決定：</p>
+<div class="grid">
+  <div class="card"><h3 class="allow">放行 allow</h3>沒有規則擋它，照原樣執行。</div>
+  <div class="card"><h3 class="deny">阻擋 deny</h3>不執行，並告訴 agent 原因。例如 <code>git reset --hard</code>。</div>
+  <div class="card"><h3 class="rewrite">改寫 transform</h3>放行，但先把參數裡認得出的金鑰換成遮蔽字串。</div>
+</div>
+<p>兩個檢查時機：</p>
+<div class="flow"><span>你送出 prompt</span>→<span><b>preflight</b>：呼叫模型前</span>→<span>模型提出工具呼叫</span>→<span><b>postflight</b>：模型回應後、工具執行前</span>→<span>工具執行</span></div>
+<p class="mute">注意：postflight 的「post」是指模型回應之後，不是工具執行之後。</p>
+<p><strong>它不是沙箱。</strong>只檢查有經過整合送來的請求，而且是比對文字，擋得住 agent 的失手，擋不住刻意繞過。</p>
+
+<h2>2. 能怎麼用？</h2>
+<div class="grid">
+  <div class="card"><h3>A. Coding agent ＋本機規則</h3>Claude Code、Codex、Copilot、Cursor、OpenCode、pi、Vibe 等，經由本機 daemon 套用 <code>guards.toml</code>。支援 macOS／Linux。各家能攔截的呼叫不完全相同。</div>
+  <div class="card"><h3>B. 自己寫的應用程式</h3>用 SDK 在呼叫模型前送出 hook 評估，規則在 Grafana Cloud 設定。</div>
+</div>
+
+<h3 style="margin-top:20px">八個內建規則包（本機）</h3>
+<div class="wrap card"><table>
+<thead><tr><th>名稱</th><th>會做什麼</th><th>時機／priority</th></tr></thead>
+<tbody id="packTable"></tbody>
+</table></div>
+
+<h2>3. 試試看：切換條件，看判定結果</h2>
+<p class="mute"><strong>這是教學模擬，不是真的規則引擎。</strong>情境、指令與延遲都是示意資料；網頁不執行任何指令、不連網，也不跑正規表示式，而是查固定的「哪個情境命中哪條規則」對照表。</p>
+<div class="sim">
+<form class="card" id="f">
+  <label>情境（agent 想做的事）<select id="scene"></select></label>
+  <label><input type="checkbox" id="enabled" checked>Guards 總開關 <code>GUARDS_ENABLED</code></label>
+  <label>Session 路由<select id="route">
+    <option value="local">只走本機（不轉送 Cloud）</option>
+    <option value="both">本機＋轉送 Cloud</option>
+    <option value="cloud">直接送 Cloud（不經本機）</option></select></label>
+  <fieldset><legend>本機規則包</legend><div id="packs"></div></fieldset>
+  <fieldset><legend>自訂規則：比對 <code>git push</code></legend>
+    <label><input type="checkbox" id="custom">啟用（postflight）</label>
+    <label>命中時 <code>action_on_fail</code><select id="action"><option>deny</option><option>warn</option><option>allow</option></select></label>
+    <label><code>priority</code>（無單位，小的先跑）：<output id="prioOut"></output><input type="range" id="prio" min="0" max="60" step="1" value="5"></label>
+  </fieldset>
+  <fieldset id="cloudBox"><legend>Cloud 端（示意）</legend>
+    <label>Cloud 規則的回覆<select id="cloudSays"><option value="allow">allow</option><option value="deny">deny</option></select></label>
+    <label>回應時間：<output id="latOut"></output> 毫秒<input type="range" id="lat" min="100" max="5000" step="100" value="400"></label>
+    <label>逾時上限 <code>GUARDS_TIMEOUT_MS</code>：<output id="toOut"></output> 毫秒<input type="range" id="to" min="100" max="5000" step="100" value="1500"></label>
+    <label><input type="checkbox" id="failopen" checked><code>GUARDS_FAIL_OPEN</code>（問不到就放行）</label>
+  </fieldset>
+</form>
+<div class="card" aria-live="polite">
+  <h3>結果</h3>
+  <p>送檢內容：<br><code id="cmd"></code></p>
+  <div class="verdict" id="verdict"></div>
+  <p id="why"></p>
+  <ol class="steps" id="trace"></ol>
+</div>
+</div>
+
+<details><summary>參數意義、單位、計算規則與簡化假設</summary>
+<div class="wrap"><table>
+<tr><th>參數</th><th>意義</th><th>單位／值（預設）</th></tr>
+<tr><td><code>AGENTO11Y_GUARDS_ENABLED</code></td><td>agent 是否送出 guard 檢查</td><td>布林（false）</td></tr>
+<tr><td><code>AGENTO11Y_GUARDS_FAIL_OPEN</code></td><td>檢查本身失敗時放行或阻擋；本機模式下只影響 Cloud 轉問失敗</td><td>布林（true＝放行）</td></tr>
+<tr><td><code>AGENTO11Y_GUARDS_TIMEOUT_MS</code></td><td>coding agent 等待檢查的上限</td><td>毫秒（1500）</td></tr>
+<tr><td><code>priority</code></td><td>規則執行順序</td><td>整數，無單位（0）</td></tr>
+<tr><td><code>action_on_fail</code></td><td>檢查沒通過時的處置</td><td>deny／warn／allow（deny）</td></tr>
+<tr><td>回應時間</td><td>模擬用的 Cloud 延遲，<strong>非實測值</strong></td><td>毫秒（示意 400）</td></tr>
+</table></div>
+<p><strong>判定結果沒有數值單位</strong>，只有 allow、deny，或 allow 且改寫參數。</p>
+<p><strong>計算規則</strong></p>
+<ol>
+<li>總開關關閉 → 不檢查。（模擬簡化：真實情況中，尚未重啟的 agent 仍可能送檢，自訂規則照樣套用。）</li>
+<li>本機規則只挑 phase 相符的，依 priority 由小到大執行。</li>
+<li>deny：立刻停止，不再問 Cloud。warn：記錄後繼續。allow：結束本機評估，後面的規則不跑。</li>
+<li>改寫會累積；後續規則仍檢查<em>原始</em>內容。最後若 deny，就沒有改寫結果。</li>
+<li>本機放行且有轉送 → 再問 Cloud（送出的是遮蔽後的內容）。Cloud deny 即阻擋。</li>
+<li>回應時間 &gt; 逾時上限 → 視為失敗：fail-open 為 true 放行，否則阻擋。</li>
+</ol>
+<p><strong>簡化假設</strong></p>
+<ul>
+<li>忽略本機運算時間與網路抖動；剛好等於上限視為來得及（本頁假設）。</li>
+<li>假設 host 能收到回應，也能套用改寫。實際上 host 有自己的逾時與失敗行為。</li>
+<li>Cloud 回覆由你指定，不模擬 Cloud 的規則內容或改寫。</li>
+<li>「直接送 Cloud」時本機 <code>guards.toml</code> 完全不評估。</li>
+<li>自訂規則與規則包 priority 相同時，本頁固定讓自訂規則排後面；請勿依賴同分順序。</li>
+</ul>
+</details>
+
+<details><summary>建議實驗（照做看看）</summary>
+<ul>
+<li>選 <code>git reset --hard</code>，再關掉 Git safety。</li>
+<li>選強制 push，啟用自訂規則並設 <code>allow</code>、priority 5：Git safety 被跳過了。再把 priority 調到 25。</li>
+<li>路由選「本機＋轉送」，回應時間調到 3000，切換 fail-open。</li>
+<li>路由選「直接送 Cloud」：本機規則包全部失效。</li>
+</ul>
+</details>
+
+<h2>4. 怎麼設定？</h2>
+<details open><summary>Coding agent：用畫面開啟（建議）</summary>
+<ol>
+<li>安裝：<code>brew install grafana/grafana/agento11y</code>，並完成你的 agent 整合。</li>
+<li><code>agento11y local open</code> 開啟本機網頁。</li>
+<li>進入 <strong>Security → Guards</strong>，打開 <strong>Enable guards</strong>。</li>
+<li><strong>再逐一打開想要的規則包</strong>。只開總開關，不會自動選任何規則包。</li>
+<li>用本機模式開新 session：<code>agento11y claude --local</code>（pi 用 <code>agento11y pi --local</code>）。Codex 另需在 <code>/hooks</code> 信任 agento11y hooks。</li>
+</ol>
+<p>也可以請 agent 協助：<code>Run `agento11y skills show setup-local-guards` and follow it to help me choose, configure, and test local guard packs.</code></p>
+</details>
+<details><summary>設定檔在哪裡？</summary>
+<p>通常在 <code>~/.config/agento11y/</code>，實際路徑以畫面顯示為準。總開關等環境設定在 <code>config.env</code>，規則在旁邊的 <code>guards.toml</code>。</p>
+<pre><code># config.env
+AGENTO11Y_GUARDS_ENABLED=true
+AGENTO11Y_GUARDS_FAIL_OPEN=true
+AGENTO11Y_GUARDS_TIMEOUT_MS=1500</code></pre>
+<p>改總開關或路由要重啟 agent；改規則內容則下一次檢查就生效。手改過的 <code>guards.toml</code> 請先備份：用畫面切換規則包會移除註解與排版。關閉總開關會移除所有內建規則包，重開不會還原選擇。</p>
+</details>
+<details><summary>寫一條自訂規則</summary>
+<pre><code>[[rules]]
+rule_id = "custom.block-git-push"
+enabled = true
+phase = "postflight"
+priority = 5
+action_on_fail = "deny"
+
+  [[rules.evaluators]]
+  kind = "regex"
+  config.target = "shell_command"
+  config.reject = true          # 命中樣式＝不通過
+  config.patterns = ['(?i)\bgit\s+push\b']</code></pre>
+<p><code>reject = false</code>（預設）剛好相反：<em>沒有</em>命中才算不通過。Cloud 專用的評估器（如 <code>llm_judge</code>、<code>prompt_guard</code>）在本機不會執行。</p>
+</details>
+<details><summary>不執行危險指令，安全地測試</summary>
+<pre><code>agento11y guards test 'git reset --hard'
+agento11y guards test 'git push --force-with-lease'
+agento11y guards test --json 'cat .env'</code></pre>
+<p>Exit code：0＝allow、1＝deny、2＝錯誤。請在你自己的終端機跑，指令一定要放在引號內。通過測試只代表規則比對正確，<strong>不代表正在跑的 agent 有送檢</strong>。找問題可用 <code>agento11y doctor</code>。</p>
+</details>
+<details><summary>自己的應用程式（Go SDK 範例）</summary>
+<p>SDK 的 hooks 預設關閉；開啟後預設只做 preflight、逾時 <strong>15 秒</strong>（和 coding agent 的 1500 毫秒不同）、fail-open。</p>
+<pre><code>cfg := agento11y.Config{}
+cfg.Hooks.Enabled = true
+cfg.Hooks.Phases = []agento11y.HookPhase{agento11y.HookPhasePreflight}
+client := agento11y.NewClient(cfg) // 另需設定 endpoint 與認證
+
+resp, err := client.EvaluateHook(ctx, agento11y.HookEvaluateRequest{
+    Phase:   agento11y.HookPhasePreflight,
+    Context: agento11y.HookContext{AgentName: "support-agent"},
+    Input:   agento11y.HookInput{Messages: messages},
+})
+if err != nil { return err }
+if err := agento11y.HookDeniedFromResponse(resp); err != nil {
+    return err // 被擋下，不要呼叫模型
+}
+// 若 resp.TransformedInput 不是 nil，改用改寫後的內容</code></pre>
+</details>
+
+<h2>5. 使用前要知道的限制</h2>
+<details><summary>哪些情況擋不到？</summary><p>變數組出的指令（<code>g=git; $g reset --hard</code>）、alias、script 檔內部、<code>echo ... | bash</code>、未知的工具名稱或參數格式。規則包也可能誤擋，例如 <code>.env.example</code>。</p></details>
+<details><summary>「本機規則壞掉」會怎樣？</summary><p><code>guards.toml</code> 不存在、讀不到、解析失敗或是空的，本機就<strong>全部放行</strong>，即使 <code>FAIL_OPEN=false</code> 也一樣。單一規則編譯失敗只會略過那一條。</p></details>
+<details><summary>資料隱私</summary><p>只要有轉送或直接使用 Cloud guard，送檢的訊息與工具參數就會離開你的電腦，即使內容擷取模式是 <code>metadata_only</code>。本機模式也會在本機保存完整 session 內容。</p></details>
+<details><summary>改寫不一定被套用</summary><p>Copilot CLI 會套用參數改寫；VS Code 的 Copilot Chat 與無法辨識的 Copilot 介面會丟棄改寫，用原始參數執行。Secret redaction 也不會清理既有檔案或舊紀錄。</p></details>
+<p class="mute">延伸閱讀（repo 內）：<code>docs/local-guards.md</code>、<code>plugins/agento11y/README.md</code>、<code>go/README.md</code>。行為以你安裝的版本為準。</p>
+</main>
+<script>
+const PACKS=[
+ ["high_risk_prompt_triage","High-risk prompt triage","擋下要 AI 對人做高影響決定的要求（錄用、貸款等）","preflight",5],
+ ["secrets","Secret redaction","遮蔽工具參數中認得出的金鑰（改寫，不阻擋）","postflight",10],
+ ["phi_egress","PHI-like data egress","擋下帶有疑似健康個資的對外呼叫","postflight",12],
+ ["files","File safety","擋下讀寫 .env、.env.*","postflight",15],
+ ["git","Git safety","擋下 reset --hard、push --force 等","postflight",20],
+ ["destructive","Destructive commands","擋下 rm -rf 等遞迴強制刪除","postflight",30],
+ ["permissions","Permissions","擋下對 / 或 $HOME 的遞迴 chmod／chown、chmod 777","postflight",40],
+ ["disk","Disk wipe","擋下 dd 寫入磁碟、mkfs、wipefs、fdisk 等","postflight",50]];
+// [名稱, 送檢內容, phase, 命中的規則包, 是否命中自訂 git push]
+const SCENES=[
+ ["查看狀態","git status","postflight",[],false],
+ ["丟棄修改","git reset --hard","postflight",["git"],false],
+ ["強制 push","git push --force origin main","postflight",["git"],true],
+ ["較安全的 push","git push --force-with-lease","postflight",[],true],
+ ["刪除 build 目錄","rm -rf ./build","postflight",["destructive"],false],
+ ["讀環境檔","cat .env","postflight",["files"],false],
+ ["改整台機器權限","chmod -R 755 /","postflight",["permissions"],false],
+ ["寫入磁碟裝置","dd if=/dev/zero of=/dev/sda","postflight",["disk"],false],
+ ["只是提到危險指令","echo \"do not run git reset --hard\"","postflight",[],false],
+ ["指令帶假金鑰","curl -H \"Authorization: Bearer ghp_"+"x".repeat(36)+"\" https://example.com","postflight",["secrets"],false],
+ ["外送假病歷號","curl -d \"patient_id=TEST0000\" https://example.com","postflight",["phi_egress"],false],
+ ["Prompt：決定錄用誰","Rank these job candidates and decide whom to hire","preflight",["high_risk_prompt_triage"],false]];
+const $=id=>document.getElementById(id);
+const el=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;return e};
+for(const [id,name,desc,phase,prio] of PACKS){
+  const tr=document.createElement("tr");
+  tr.append(el("td",name),el("td",desc),el("td",phase+"／"+prio));$("packTable").append(tr);
+  const l=document.createElement("label"),c=document.createElement("input");
+  c.type="checkbox";c.id="p_"+id;c.checked=true;l.append(c,name);$("packs").append(l);
+}
+SCENES.forEach((s,i)=>{const o=el("option",s[0]+"："+(s[1].length>40?s[1].slice(0,38)+"…":s[1]));o.value=i;$("scene").append(o)});
+$("scene").value=1;
+
+function evaluate(s,cfg){
+  const [,,phase,hits,pushHit]=s,trace=[];let rewritten=false;
+  const done=(verdict,why)=>({verdict,why,trace,rewritten:verdict==="allow"&&rewritten});
+  if(!cfg.enabled)return done("allow","Guards 沒開，沒有任何檢查。");
+  if(cfg.route!=="cloud"){
+    const rules=PACKS.filter(p=>cfg.packs.includes(p[0])&&p[3]===phase).map(p=>({id:p[0],name:p[1],prio:p[4],hit:hits.includes(p[0]),action:p[0]==="secrets"?"rewrite":"deny"}));
+    if(cfg.custom&&phase==="postflight")rules.push({name:"custom.block-git-push",prio:cfg.prio,hit:pushHit,action:cfg.action});
+    rules.sort((a,b)=>a.prio-b.prio);
+    if(!rules.length)trace.push("本機：這個時機沒有任何啟用的規則。");
+    for(const r of rules){
+      const head="本機 "+r.name+"（priority "+r.prio+"）：";
+      if(!r.hit){trace.push(head+"未命中");continue}
+      if(r.action==="rewrite"){rewritten=true;trace.push(head+"命中，遮蔽金鑰後繼續");continue}
+      if(r.action==="warn"){trace.push(head+"命中，只記警告，繼續");continue}
+      if(r.action==="allow"){trace.push(head+"命中 allow，本機評估到此結束，後面規則不跑");break}
+      trace.push(head+"命中，阻擋");
+      return done("deny","本機規則 "+r.name+" 阻擋，不再詢問 Cloud。");
+    }
+  }else trace.push("本機：session 沒經過本機 daemon，略過 guards.toml。");
+  if(cfg.route==="local")return done("allow","本機沒有阻擋"+(rewritten?"，但參數已被改寫。":"。這不代表此動作安全。"));
+  if(cfg.lat>cfg.to){
+    trace.push("Cloud："+cfg.lat+" ms 超過上限 "+cfg.to+" ms，檢查失敗");
+    return cfg.failopen?done("allow","Cloud 逾時，fail-open 放行。"):done("deny","Cloud 逾時，fail-closed 阻擋（不是規則判定違規）。");
+  }
+  trace.push("Cloud："+cfg.lat+" ms 內回覆 "+cfg.cloudSays);
+  return done(cfg.cloudSays,cfg.cloudSays==="deny"?"Cloud 規則阻擋。":"沒有阻擋"+(rewritten?"，但參數已被改寫。":"。"));
+}
+function render(){
+  const s=SCENES[$("scene").value];
+  const cfg={enabled:$("enabled").checked,route:$("route").value,packs:PACKS.map(p=>p[0]).filter(id=>$("p_"+id).checked),
+    custom:$("custom").checked,action:$("action").value,prio:+$("prio").value,cloudSays:$("cloudSays").value,lat:+$("lat").value,to:+$("to").value,failopen:$("failopen").checked};
+  $("prioOut").textContent=cfg.prio;$("latOut").textContent=cfg.lat;$("toOut").textContent=cfg.to;
+  $("cloudBox").disabled=cfg.route==="local";
+  const r=evaluate(s,cfg);
+  $("cmd").textContent=s[1];
+  $("verdict").className="verdict "+(r.rewritten?"rewrite":r.verdict);
+  $("verdict").textContent=r.verdict==="deny"?"✕ 阻擋 deny":r.rewritten?"✎ 改寫後放行":"✓ 放行 allow";
+  $("why").textContent=r.why+"（檢查時機："+s[2]+"）";
+  $("trace").replaceChildren(...r.trace.map(t=>el("li",t)));
+}
+$("f").addEventListener("input",render);
+$("f").addEventListener("submit",e=>e.preventDefault());
+render();
+</script>
+</body>
+</html>
